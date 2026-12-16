@@ -6,7 +6,7 @@ import { Alert, AlertAction, AlertDescription, AlertTitle } from '@/components/u
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Skeleton } from '@/components/ui/skeleton'
-import { queries, type JSONSchema, type Kind } from '@/lib/api'
+import { ApiError, queries, type JSONSchema, type Kind } from '@/lib/api'
 import { parseSettings, setPath, useUpdateSettings } from '@/lib/settings'
 import { SettingRow } from '@/settings/controls'
 import { isInternal, isManagedOnly } from '@/settings/fields'
@@ -28,6 +28,16 @@ export function SettingsForm({ dir, kind, toolbar, onShowJSON }: Props) {
   if (schema.isPending || file.isPending) return <Skeleton className="h-64" />
   if (file.isError) {
     return <Problem title="Could not load the file" description={file.error.message} />
+  }
+  // The server answers 501 when Claude Code is too old to list its settings.
+  if (schema.error instanceof ApiError && schema.error.status === 501) {
+    return (
+      <Problem
+        title="Claude Code is out of date"
+        description={`${schema.error.message} Update Claude Code, for example with claude update, and then refresh. You can still edit the file as JSON.`}
+        onShowJSON={onShowJSON}
+      />
+    )
   }
   if (schema.isError) {
     return (

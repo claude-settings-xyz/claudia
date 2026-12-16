@@ -25,6 +25,13 @@ var (
 	errNoSettings = errors.New("Claude Code did not print a settings schema")
 )
 
+// OutdatedError means that Claude Code is older than its --settings-schema flag.
+type OutdatedError struct{ Version string }
+
+func (e *OutdatedError) Error() string {
+	return fmt.Sprintf("Claude Code %s is too old to list its settings", e.Version)
+}
+
 type Result struct {
 	Version string          `json:"version"`
 	Binary  string          `json:"binary"`
@@ -71,6 +78,10 @@ func (l *Loader) loadFrom(binary string) (Result, error) {
 	}
 
 	text, err := run(binary, "--settings-schema")
+	var exit *exec.ExitError
+	if errors.As(err, &exit) && bytes.Contains(exit.Stderr, []byte("unknown option")) {
+		return Result{}, &OutdatedError{Version: version(binary)}
+	}
 	if err != nil {
 		return Result{}, err
 	}
@@ -80,13 +91,17 @@ func (l *Loader) loadFrom(binary string) (Result, error) {
 	if json.Unmarshal(text, &check) != nil || len(check.Properties) == 0 {
 		return Result{}, errNoSettings
 	}
-	// Prints "2.1.348 (Claude Code)".
-	version, _ := run(binary, "--version")
-	number, _, _ := strings.Cut(strings.TrimSpace(string(version)), " ")
 
-	result := Result{Version: number, Binary: binary, Schema: text}
+	result := Result{Version: version(binary), Binary: binary, Schema: text}
 	l.results[key] = result
 	return result, nil
+}
+
+// version reads "2.1.348" from "2.1.348 (Claude Code)".
+func version(binary string) string {
+	out, _ := run(binary, "--version")
+	number, _, _ := strings.Cut(strings.TrimSpace(string(out)), " ")
+	return number
 }
 
 func run(binary, flag string) ([]byte, error) {

@@ -193,6 +193,11 @@ func (s *Server) filePath(r *http.Request) (string, error) {
 
 func (s *Server) settingsSchema(w http.ResponseWriter, r *http.Request) {
 	result, err := s.schemas.Load()
+	var outdated *schema.OutdatedError
+	if errors.As(err, &outdated) {
+		writeJSON(w, http.StatusNotImplemented, map[string]string{"error": outdated.Error()})
+		return
+	}
 	if err != nil {
 		log.Printf("settings schema: %v", err)
 		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "Could not read the settings schema from Claude Code."})
