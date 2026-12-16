@@ -3,9 +3,9 @@
 package schema
 
 import (
+	"bytes"
 	"cmp"
-	"crypto/sha256"
-	"encoding/hex"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -17,9 +17,13 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 )
 
-var ErrNotFound = errors.New("could not find Claude Code on this computer")
+var (
+	ErrNotFound   = errors.New("could not find Claude Code on this computer")
+	errNoSettings = errors.New("Claude Code did not print a settings schema")
+)
 
 type Result struct {
 	Version string          `json:"version"`
@@ -28,20 +32,15 @@ type Result struct {
 }
 
 type Loader struct {
-	mu       sync.Mutex
-	cacheDir string
-	results  map[string]Result
+	mu      sync.Mutex
+	results map[string]Result
 }
 
 func NewLoader() *Loader {
-	dir, err := os.UserCacheDir()
-	if err == nil {
-		dir = filepath.Join(dir, "claudia", "settings-schema")
-	}
-	return &Loader{cacheDir: dir, results: map[string]Result{}}
+	return &Loader{results: map[string]Result{}}
 }
 
-// Load returns the schema of the installed Claude Code. It reads the executable
+// Load returns the schema of the installed Claude Code. It runs the executable
 // again only after it changes, for example after an update.
 func (l *Loader) Load() (Result, error) {
 	l.mu.Lock()
@@ -66,63 +65,42 @@ func (l *Loader) loadFrom(binary string) (Result, error) {
 	if err != nil {
 		return Result{}, err
 	}
-	key := cacheKey(binary, info)
+	key := fmt.Sprintf("%s|%d|%d", binary, info.Size(), info.ModTime().UnixNano())
 	if result, ok := l.results[key]; ok {
 		return result, nil
 	}
-	if result, ok := l.readCache(key); ok {
-		l.results[key] = result
-		return result, nil
-	}
 
-	b, err := readBundle(binary)
-	if err != nil {
-		return Result{}, err
-	}
-	text, version, err := evaluate(b)
+	text, err := run(binary, "--settings-schema")
 	if err != nil {
 		return Result{}, err
 	}
 	var check struct {
 		Properties map[string]json.RawMessage `json:"properties"`
 	}
-	if json.Unmarshal([]byte(text), &check) != nil || len(check.Properties) == 0 {
+	if json.Unmarshal(text, &check) != nil || len(check.Properties) == 0 {
 		return Result{}, errNoSettings
 	}
+	// Prints "2.1.348 (Claude Code)".
+	version, _ := run(binary, "--version")
+	number, _, _ := strings.Cut(strings.TrimSpace(string(version)), " ")
 
-	result := Result{Version: version, Binary: binary, Schema: json.RawMessage(text)}
+	result := Result{Version: number, Binary: binary, Schema: text}
 	l.results[key] = result
-	l.writeCache(key, result)
 	return result, nil
 }
 
-func cacheKey(binary string, info os.FileInfo) string {
-	sum := sha256.Sum256(fmt.Appendf(nil, "%s|%d|%d", binary, info.Size(), info.ModTime().UnixNano()))
-	return hex.EncodeToString(sum[:8])
-}
-
-func (l *Loader) readCache(key string) (Result, bool) {
-	if l.cacheDir == "" {
-		return Result{}, false
-	}
-	data, err := os.ReadFile(filepath.Join(l.cacheDir, key+".json"))
+func run(binary, flag string) ([]byte, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	out, err := exec.CommandContext(ctx, binary, flag).Output()
 	if err != nil {
-		return Result{}, false
+		var exit *exec.ExitError
+		if errors.As(err, &exit) {
+			err = fmt.Errorf("%w: %s", err, bytes.TrimSpace(exit.Stderr))
+		}
+		return nil, fmt.Errorf("%s: %w", flag, err)
 	}
-	var result Result
-	return result, json.Unmarshal(data, &result) == nil
-}
-
-// A failed cache write only costs time on the next start.
-func (l *Loader) writeCache(key string, result Result) {
-	if l.cacheDir == "" {
-		return
-	}
-	data, err := json.Marshal(result)
-	if err != nil || os.MkdirAll(l.cacheDir, 0o755) != nil {
-		return
-	}
-	os.WriteFile(filepath.Join(l.cacheDir, key+".json"), data, 0o644)
+	return out, nil
 }
 
 // Executables lists the Claude Code executables on this computer, most likely first.
